@@ -8,6 +8,8 @@ import android.os.RemoteException;
 
 import dev.injectadb.api.ShellCommandHandler;
 import dev.injectadb.virtualshizuku.VirtualShell;
+import dev.injectadb.virtualshizuku.router.RemoteTransactRouter;
+import dev.injectadb.virtualshizuku.userservice.UserServiceRegistry;
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -58,6 +60,11 @@ public final class VirtualShizukuService extends Binder {
     private final Map<Integer, String> pidToPackage = new ConcurrentHashMap<>();
     private final Map<String, String> properties = new ConcurrentHashMap<>();
     private final Set<String> rationaleShown = new HashSet<>();
+    private volatile RemoteTransactRouter router;
+    private volatile UserServiceRegistry userServices;
+
+    public void setRouter(RemoteTransactRouter router) { this.router = router; }
+    public void setUserServiceRegistry(UserServiceRegistry r) { this.userServices = r; }
 
     public VirtualShizukuService(VirtualShell shell, PermissionStore permissions,
                                  PermissionPrompter prompter, RemoteTransactHandler remoteTransact) {
@@ -113,7 +120,15 @@ public final class VirtualShizukuService extends Binder {
                 Parcel inner = Parcel.obtain();
                 try {
                     inner.appendFrom(data, data.dataPosition(), data.dataAvail());
-                    boolean handled = remoteTransact.transact(pkg, target, targetCode, inner, reply, targetFlags);
+                    boolean handled = false;
+                    if (router != null && target != null) {
+                        RemoteTransactRouter.Outcome outcome = router.route(pkg,
+                                target.getInterfaceDescriptor(), targetCode, inner, reply, targetFlags);
+                        handled = outcome == RemoteTransactRouter.Outcome.HANDLED;
+                    }
+                    if (!handled) {
+                        handled = remoteTransact.transact(pkg, target, targetCode, inner, reply, targetFlags);
+                    }
                     if (!handled) {
                         reply.writeException(new SecurityException(
                                 "VirtualShizuku: remote transact not routed yet: "
@@ -181,13 +196,29 @@ public final class VirtualShizukuService extends Binder {
                 return true;
             }
             case ShizukuProtocol.TX_ADD_USER_SERVICE:
-            case ShizukuProtocol.TX_REMOVE_USER_SERVICE:
-                // Phase 4: UserService simulation. Report not-running (-1)
-                // rather than pretending success.
+            case ShizukuProtocol.TX_REMOVE_USER_SERVICE: {
                 data.enforceInterface(ShizukuProtocol.DESCRIPTOR);
+                String pkg = callingPackage();
+                enforceGranted(pkg);
+                IBinder connection = data.readStrongBinder();
+                Bundle args = data.readInt() != 0 ? Bundle.CREATOR.createFromParcel(data) : null;
+                int result = -1;
+                if (userServices != null && args != null) {
+                    UserServiceRegistry.Args ua = parseUserServiceArgs(pkg, args);
+                    if (code == ShizukuProtocol.TX_ADD_USER_SERVICE) {
+                        result = userServices.add(ua);
+                        Object binder = userServices.binderFor(ua);
+                        if (result >= 0 && binder instanceof IBinder && connection != null) {
+                            sendUserServiceConnected(connection, (IBinder) binder);
+                        }
+                    } else {
+                        result = userServices.remove(ua);
+                    }
+                }
                 reply.writeNoException();
-                reply.writeInt(-1);
+                reply.writeInt(result);
                 return true;
+            }
             case ShizukuProtocol.TX_REQUEST_PERMISSION: {
                 data.enforceInterface(ShizukuProtocol.DESCRIPTOR);
                 int requestCode = data.readInt();
@@ -254,6 +285,33 @@ public final class VirtualShizukuService extends Binder {
                 return true;
             default:
                 return super.onTransact(code, data, reply, flags);
+        }
+    }
+
+    private UserServiceRegistry.Args parseUserServiceArgs(String pkg, Bundle args) {
+        UserServiceRegistry.Args ua = new UserServiceRegistry.Args();
+        ua.packageName = pkg;
+        android.content.ComponentName component =
+                args.getParcelable("shizuku:user-service-arg-component");
+        ua.className = component != null ? component.getClassName() : null;
+        ua.tag = args.getString("shizuku:user-service-arg-tag");
+        ua.versionCode = args.getInt("shizuku:user-service-arg-version-code", 0);
+        ua.daemon = args.getBoolean("shizuku:user-service-arg-daemon", false);
+        ua.noCreate = args.getBoolean("shizuku:user-service-arg-no-create", false);
+        ua.remove = args.getBoolean("shizuku:user-service-remove", false);
+        ua.processNameSuffix = args.getString("shizuku:user-service-arg-process-name");
+        return ua;
+    }
+
+    private void sendUserServiceConnected(IBinder connection, IBinder service) {
+        Parcel data = Parcel.obtain();
+        try {
+            data.writeInterfaceToken("moe.shizuku.server.IShizukuServiceConnection");
+            data.writeStrongBinder(service);
+            connection.transact(1, data, null, FLAG_ONEWAY); // connected(IBinder)
+        } catch (RemoteException ignored) {
+        } finally {
+            data.recycle();
         }
     }
 

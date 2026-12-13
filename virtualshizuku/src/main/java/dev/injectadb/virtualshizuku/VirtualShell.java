@@ -88,6 +88,17 @@ public final class VirtualShell {
             case "screencap": return device != null ? device.screencap(args) : unsupported(cmd);
             case "uiautomator": return device != null ? device.uiDump(args) : unsupported(cmd);
             case "dumpsys": return dumpsys(pkg, args);
+            case "appops": return appops(pkg, args);
+            case "wm": return ok(args.length > 0 && args[0].equals("size")
+                    ? "Physical size: 1080x2400\n" : "");
+            case "svc": return unsupported("svc " + String.join(" ", args));
+            case "service":
+                return ok(args.length > 0 && args[0].equals("list")
+                        ? "0\tpackage: [android.content.pm.IPackageManager]\n"
+                          + "1\tactivity: [android.app.IActivityManager]\n"
+                          + "2\tappops: [com.android.internal.app.IAppOpsService]\n"
+                          + "3\twindow: [android.view.IWindowManager]\n"
+                          + "4\tclipboard: [android.content.IClipboard]\n" : "");
             default: return unsupported(cmd);
         }
     }
@@ -133,12 +144,34 @@ public final class VirtualShell {
             }
             case "clear": {
                 String target = lastArg(args);
-                return ok(container.forceStop(pkg, target) ? "Success\n" : "Failed\n");
+                return ok(container.clearPackageData(pkg, target) || container.forceStop(pkg, target) ? "Success\n" : "Failed\n");
             }
             case "install": {
                 String apk = lastArg(args);
                 return container.installPackage(pkg, container.resolveShellPath(pkg, apk))
                         ? ok("Success\n") : error("Failure [INSTALL_FAILED]\n");
+            }
+            case "uninstall": {
+                String target = lastArg(args);
+                return container.uninstallPackage(pkg, target)
+                        ? ok("Success\n") : error("Failure [DELETE_FAILED]\n");
+            }
+            case "grant": case "revoke": {
+                if (args.length < 3) return error("pm " + args[0] + ": usage <package> <permission>\n");
+                return container.grantPermission(pkg, args[1], args[2], args[0].equals("grant"))
+                        ? ok("") : error("Failed to " + args[0] + " " + args[2] + "\n");
+            }
+            case "hide": case "unhide": {
+                String target = lastArg(args);
+                return container.setPackageHidden(pkg, target, args[0].equals("hide"))
+                        ? ok("Package " + target + " new hidden state: " + args[0].equals("hide") + "\n")
+                        : error("Failed to " + args[0] + " " + target + "\n");
+            }
+            case "dump": {
+                String target = lastArg(args);
+                return container.listVirtualPackages(pkg).contains(target)
+                        ? ok("Package [" + target + "]\n  codePath=/data/app/" + target + "\n")
+                        : error("Package " + target + " not found\n");
             }
             default: return unsupported("pm " + args[0]);
         }
@@ -161,6 +194,20 @@ public final class VirtualShell {
                 return ok("");
             }
             case "kill": case "kill-all": return ok("");
+            case "startservice": case "start-service": {
+                String component = valueAfter(args, "-n");
+                if (component == null) return unsupported("am startservice (only -n so far)");
+                String[] parts = component.split("/", 2);
+                return container.startService(pkg, parts[0], parts.length > 1 ? parts[1] : null)
+                        ? ok("Starting service: Intent { cmp=" + component + " }\n")
+                        : error("Error: Service not started\n");
+            }
+            case "broadcast": {
+                String action = valueAfter(args, "-a");
+                if (action == null) return unsupported("am broadcast (only -a so far)");
+                container.sendBroadcast(pkg, action);
+                return ok("Broadcasting: Intent { act=" + action + " }\n");
+            }
             default: return unsupported("am " + args[0]);
         }
     }
@@ -169,12 +216,50 @@ public final class VirtualShell {
         if (args.length >= 2 && args[0].equals("package")) {
             return pm(pkg, java.util.Arrays.copyOfRange(args, 1, args.length));
         }
-        if (args.length >= 1 && args[0].equals("appops")) return unsupported("cmd appops");
+        if (args.length >= 1 && args[0].equals("appops"))
+            return appops(pkg, java.util.Arrays.copyOfRange(args, 1, args.length));
+        if (args.length >= 1 && args[0].equals("activity"))
+            return am(pkg, java.util.Arrays.copyOfRange(args, 1, args.length));
+        if (args.length >= 1 && args[0].equals("input"))
+            return device != null ? device.input(java.util.Arrays.copyOfRange(args, 1, args.length))
+                                  : unsupported("cmd input");
+        if (args.length >= 1 && args[0].equals("-l"))
+            return ok("package\nactivity\nappops\nwindow\nclipboard\ninput\n");
         return unsupported("cmd " + String.join(" ", args));
+    }
+
+    private ShellCommandHandler.ShellResult appops(String pkg, String[] args) {
+        if (args.length == 0) return error("appops: no subcommand\n");
+        switch (args[0]) {
+            case "get": {
+                String target = lastArg(args);
+                String ops = container.getAppOps(pkg, target);
+                return ok(ops != null ? ops : "No operations.\n");
+            }
+            case "set": {
+                // appops set [--uid] <package> <op> <mode>
+                String[] a = args;
+                if (a.length >= 2 && a[1].equals("--uid"))
+                    a = java.util.Arrays.copyOfRange(a, 1, a.length);
+                if (a.length < 4) return error("appops set: usage <package> <op> <mode>\n");
+                return container.setAppOp(pkg, a[1], a[2], a[3])
+                        ? ok("") : error("Failed to set appop\n");
+            }
+            case "reset": return ok("");
+            default: return unsupported("appops " + args[0]);
+        }
     }
 
     private ShellCommandHandler.ShellResult settings(String[] args) {
         // settings get|put|delete <namespace> <key> [value]
+        if (args.length >= 1 && args[0].equals("list")) {
+            String ns = args.length > 1 ? args[1] : "";
+            StringBuilder sb = new StringBuilder();
+            settings.forEach((k, v) -> {
+                if (k.startsWith(ns + "/")) sb.append(k.substring(ns.length() + 1)).append("=").append(v).append("\n");
+            });
+            return ok(sb.toString());
+        }
         if (args.length < 3) return error("settings: usage get|put|delete <namespace> <key> [value]\n");
         String key = args[1] + "/" + args[2];
         switch (args[0]) {
