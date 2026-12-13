@@ -18,10 +18,10 @@ jobs:
           java-version: '17'
       - name: Run pure-Java unit tests
         run: bash ./run-tests.sh
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
       - name: Install platform and build-tools
-        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0"
       - name: Compile Android module
         env:
           ANDROID_JAR: ${{ env.ANDROID_HOME }}/platforms/android-34/android.jar
@@ -53,10 +53,10 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
       - name: Install platform and build-tools
-        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0"
       - name: Build smoke APK
         run: bash ci/build-smoke-apk.sh
       - name: Run smoke test on emulator
