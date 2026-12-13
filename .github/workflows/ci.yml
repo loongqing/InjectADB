@@ -23,9 +23,7 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0"
       - name: Compile Android module
-        env:
-          ANDROID_JAR: ${{ env.ANDROID_HOME }}/platforms/android-34/android.jar
-        run: bash ./compile-android.sh
+        run: ANDROID_JAR="$ANDROID_HOME/platforms/android-34/android.jar" bash ./compile-android.sh
       - name: Build smoke APK
         run: bash ci/build-smoke-apk.sh
       - uses: actions/upload-artifact@v4
