@@ -63,6 +63,7 @@ public class MainActivity extends Activity {
         store.setGranted("dev.injectadb.smoke", true);
         VirtualShizukuService service = new VirtualShizukuService(shell, store, null, null);
 
+        attach(service);
         int version = transactInt(service, ShizukuProtocol.TX_GET_VERSION);
         int uid = transactInt(service, ShizukuProtocol.TX_GET_UID);
         Log.i(TAG, "getVersion=" + version + " getUid=" + uid);
@@ -92,6 +93,24 @@ public class MainActivity extends Activity {
             } finally {
                 d2.recycle(); r2.recycle();
             }
+        } finally {
+            data.recycle(); reply.recycle();
+        }
+    }
+
+    private void attach(VirtualShizukuService service) throws Exception {
+        Parcel data = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(ShizukuProtocol.DESCRIPTOR);
+            data.writeStrongBinder(new android.os.Binder());
+            Bundle args = new Bundle();
+            args.putString(ShizukuProtocol.KEY_ATTACH_PACKAGE, "dev.injectadb.smoke");
+            args.putInt(ShizukuProtocol.KEY_ATTACH_API_VERSION, 13);
+            data.writeInt(1);
+            args.writeToParcel(data, 0);
+            service.transact(ShizukuProtocol.TX_ATTACH_APPLICATION, data, reply, 0);
+            reply.readException();
         } finally {
             data.recycle(); reply.recycle();
         }
