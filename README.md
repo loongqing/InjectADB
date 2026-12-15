@@ -28,12 +28,22 @@ run against virtual apps without host root or ADB.
 | Module | Role |
 |---|---|
 | `injectadb-api` | Pure-Java contracts: policy engine, virtual AMS/PMS, injection bus, shell command routing. No Android dependencies, unit-testable on the JVM. |
-| `injectadb-client` | Code injected into every virtual process at startup. Hooks Shizuku service acquisition, input, UI tree, screenshot. (planned) |
 | `virtualshizuku` | Shizuku protocol impersonation (`IShizukuService`, permission flow, `bindUserService`, `newProcess`) + Virtual Shell. |
+| `virtualshizuku-android` | Android binder surface: `IShizukuService` binder, provider/dex delivery, permission prompt bridge, `IRemoteProcess`. |
+| `integration-pixelblackbox` | Adapter from BlackBoxCore to the `VirtualContainer` contract. |
+| `smoke` | On-device protocol smoke APK built without Gradle. |
 | `compat` | Compatibility matrix and per-app test notes for real Shizuku apps. |
 
 ## Status
 
-Design + API contracts. Next: audit PixelBlackBox injection points and
-virtual service surface (needs repository access), then protocol
-impersonation MVP. See `docs/ROADMAP.md`.
+Protocol impersonation, Virtual Shell, policy gate, UserService loading
+and the PixelBlackBox adapter are implemented and unit/smoke tested.
+The same modules are embedded in the UtopiaGalaxy/VirtualShizuku
+integration build; this repository is the standalone module copy, so keep
+the shared source paths in sync.
+
+Known remaining work: per-descriptor `transactRemote` handlers, agent
+DeviceBridge (input/screenshot/UI tree), persistent package freeze/hide
+and grant/AppOps container APIs, a real foreground-package feed, and
+device verification of GKD external-storage handling. See
+`docs/STEPS_4_TO_8.md` and `docs/ROADMAP.md`.

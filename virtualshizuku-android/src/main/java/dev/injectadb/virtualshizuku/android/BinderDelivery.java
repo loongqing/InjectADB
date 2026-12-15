@@ -113,12 +113,10 @@ public final class BinderDelivery {
     public static boolean deliverViaDexScan(Context context, String virtualPackage,
                                             IBinder serviceBinder) {
         try {
-            String sourceDir = context.getApplicationInfo().sourceDir;
-            dalvik.system.DexFile dex = new dalvik.system.DexFile(sourceDir);
-            java.util.Enumeration<String> entries = dex.entries();
+            java.util.List<String> classNames = listAppDexClasses(context);
             int scanned = 0;
-            while (entries.hasMoreElements() && scanned < 30000) {
-                String name = entries.nextElement();
+            for (String name : classNames) {
+                if (scanned >= 30000) break;
                 scanned++;
                 if (name.startsWith("android.") || name.startsWith("java.")
                         || name.startsWith("kotlin.") || name.startsWith("androidx.")) continue;
@@ -140,7 +138,6 @@ public final class BinderDelivery {
                 } catch (NoSuchMethodException ignored) {
                 }
             }
-            dex.close();
         } catch (Throwable t) {
             android.util.Log.d("VirtualShizuku", "dex scan failed for " + virtualPackage + ": " + t);
         }
@@ -156,12 +153,40 @@ public final class BinderDelivery {
     private static android.os.Parcelable makeAppBinderContainer(Context context,
                                                                 IBinder serviceBinder) {
         try {
-            dalvik.system.DexFile dex = new dalvik.system.DexFile(
-                    context.getApplicationInfo().sourceDir);
-            java.util.Enumeration<String> entries = dex.entries();
+            java.util.List<String> classNames = listAppDexClasses(context);
+            // Exact name via the app's own classloader first, but only when
+            // the app itself actually ships moe.shizuku.api.BinderContainer.
+            // Resolving the name through a parent class loader can return
+            // the engine's own copy; passing that instance to the app's
+            // provider then fails its cast to the app's (possibly renamed)
+            // class. In that case fall through to the scan below.
+            try {
+                if (classNames.contains("moe.shizuku.api.BinderContainer")) {
+                    Class<?> exact = Class.forName("moe.shizuku.api.BinderContainer",
+                            false, context.getClassLoader());
+                    Object instance;
+                    try {
+                        instance = exact.getDeclaredConstructor(IBinder.class)
+                                .newInstance(serviceBinder);
+                    } catch (NoSuchMethodException e) {
+                        instance = exact.getDeclaredConstructor().newInstance();
+                        for (java.lang.reflect.Field f : exact.getDeclaredFields()) {
+                            if (java.lang.reflect.Modifier.isStatic(f.getModifiers())) continue;
+                            if (IBinder.class.isAssignableFrom(f.getType())) {
+                                f.setAccessible(true);
+                                f.set(instance, serviceBinder);
+                            }
+                        }
+                    }
+                    android.util.Log.d("VirtualShizuku",
+                            "app BinderContainer class: moe.shizuku.api.BinderContainer (exact)");
+                    return (android.os.Parcelable) instance;
+                }
+            } catch (Throwable t) {
+                android.util.Log.d("VirtualShizuku", "exact BinderContainer lookup: " + t);
+            }
             int scanned = 0;
-            while (entries.hasMoreElements() && scanned < 30000) {
-                String name = entries.nextElement();
+            for (String name : classNames) {
                 scanned++;
                 if (name.startsWith("android.") || name.startsWith("java.")
                         || name.startsWith("kotlin.") || name.startsWith("androidx.")) continue;
@@ -177,23 +202,99 @@ public final class BinderDelivery {
                 for (java.lang.reflect.Field f : clazz.getDeclaredFields()) {
                     if (java.lang.reflect.Modifier.isStatic(f.getModifiers())) continue;
                     fieldCount++;
-                    if (f.getType() == IBinder.class) binderField = f;
+                    if (IBinder.class.isAssignableFrom(f.getType())) binderField = f;
                 }
-                if (binderField == null || fieldCount != 1) continue;
+                if (binderField == null) continue;
+                if (fieldCount > 2) {
+                    android.util.Log.d("VirtualShizuku", "BinderContainer candidate "
+                            + name + " fields=" + fieldCount);
+                    continue;
+                }
                 try {
-                    Object instance = clazz.getDeclaredConstructor().newInstance();
+                    Object instance;
+                    try {
+                        instance = clazz.getDeclaredConstructor().newInstance();
+                    } catch (NoSuchMethodException e) {
+                        instance = clazz.getDeclaredConstructor(IBinder.class)
+                                .newInstance(serviceBinder);
+                    }
                     binderField.setAccessible(true);
                     binderField.set(instance, serviceBinder);
                     android.util.Log.d("VirtualShizuku", "app BinderContainer class: " + name);
-                    dex.close();
                     return (android.os.Parcelable) instance;
                 } catch (Throwable ignored) {
                 }
             }
-            dex.close();
+            android.util.Log.d("VirtualShizuku", "BinderContainer scan found none, scanned="
+                    + scanned);
+            // Diagnostic: inspect the class named in the cast error.
+            try {
+                Class<?> c = Class.forName("p5.a", false, context.getClassLoader());
+                StringBuilder sb = new StringBuilder("p5.a fields:");
+                for (java.lang.reflect.Field f : c.getDeclaredFields()) {
+                    sb.append(' ').append(f.getType().getName()).append(' ').append(f.getName());
+                }
+                sb.append(" parcelable=").append(
+                        android.os.Parcelable.class.isAssignableFrom(c));
+                android.util.Log.d("VirtualShizuku", sb.toString());
+            } catch (Throwable t) {
+                android.util.Log.d("VirtualShizuku", "p5.a lookup: " + t);
+            }
         } catch (Throwable t) {
             android.util.Log.d("VirtualShizuku", "BinderContainer scan failed: " + t);
         }
         return null;
+    }
+
+    /**
+     * All class names in the app's dex files. DexFile.entries() only sees
+     * the first dex, so walk the class loader's dex elements to cover
+     * multidex apps; fall back to the APK path if the internal layout is
+     * unavailable.
+     */
+    private static java.util.List<String> listAppDexClasses(Context context) {
+        java.util.List<String> classNames = new java.util.ArrayList<>();
+        try {
+            Object pathList = getField(context.getClassLoader(), "pathList");
+            Object[] elements = (Object[]) getField(pathList, "dexElements");
+            for (Object element : elements) {
+                Object dexFile = getField(element, "dexFile");
+                if (dexFile == null) continue;
+                java.util.Enumeration<String> entries =
+                        ((dalvik.system.DexFile) dexFile).entries();
+                while (entries.hasMoreElements()) classNames.add(entries.nextElement());
+            }
+        } catch (Throwable t) {
+            android.util.Log.d("VirtualShizuku", "dexElements walk failed: " + t);
+        }
+        if (classNames.isEmpty()) {
+            try {
+                dalvik.system.DexFile dex = new dalvik.system.DexFile(
+                        context.getApplicationInfo().sourceDir);
+                try {
+                    java.util.Enumeration<String> entries = dex.entries();
+                    while (entries.hasMoreElements()) classNames.add(entries.nextElement());
+                } finally {
+                    dex.close();
+                }
+            } catch (Throwable t) {
+                android.util.Log.d("VirtualShizuku", "dex fallback failed: " + t);
+            }
+        }
+        return classNames;
+    }
+
+    private static Object getField(Object target, String name) throws Exception {
+        Class<?> clazz = target.getClass();
+        while (clazz != null) {
+            try {
+                java.lang.reflect.Field f = clazz.getDeclaredField(name);
+                f.setAccessible(true);
+                return f.get(target);
+            } catch (NoSuchFieldException e) {
+                clazz = clazz.getSuperclass();
+            }
+        }
+        throw new NoSuchFieldException(name);
     }
 }
